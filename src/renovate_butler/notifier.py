@@ -153,6 +153,8 @@ def event_payload(event: dict, link: str | None = None) -> dict | None:
         desc += _fix_cost_line(event)
     elif kind == "pr_fix_gave_up":
         title, desc, color = "Needs a human", f"{_repo_link(repo)}: couldn't make {pr_ref}'s CI pass.", RED
+        if event.get("last"):
+            desc += f"\n{event['last'][:500]}"
         desc += _fix_cost_line(event)
     else:
         return None

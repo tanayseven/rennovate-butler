@@ -287,3 +287,57 @@ def test_major_update_merges_when_allowed(no_sleep):
     c.merge.allowed_update_types = ["patch", "minor", "major"]
     butler(forge, None, c, no_sleep).process_repo("o/r")
     assert forge.merged == [1]
+
+
+def test_red_pr_behind_main_is_updated_first_and_merged_without_a_repair(no_sleep):
+    # e.g. another PR's repair (say, a Node bump) was merged into main earlier in the run
+    forge = FakeForge([red_pr(1)])
+    forge.rerunnable = False
+    forge.behind[1] = 3
+    forge.set_ci("renovate/1@1", "failing")  # renovate/1@2, after the update, is green
+    fixer = FakeFixer(forge)
+    res = butler(forge, fixer, cfg(), no_sleep).process_repo("o/r")
+    assert forge.updated == [1]
+    assert fixer.calls == []
+    assert forge.merged == [1] and res.skipped == 0
+
+
+def test_red_pr_still_red_after_update_is_repaired(no_sleep):
+    forge = FakeForge([red_pr(1)])
+    forge.rerunnable = False
+    forge.behind[1] = 1
+    forge.set_ci("renovate/1@1", "failing")
+    forge.set_ci("renovate/1@2", "failing")  # after the update; the fixer's push makes @3, green
+    fixer = FakeFixer(forge)
+    butler(forge, fixer, cfg(), no_sleep).process_repo("o/r")
+    assert forge.updated == [1] and len(fixer.calls) == 1
+    assert forge.merged == [1] and forge.prs[1].head_sha == "renovate/1@3"
+
+
+def test_branch_that_cannot_be_updated_goes_to_repair(no_sleep):
+    forge = FakeForge([red_pr(1)])
+    forge.rerunnable = False
+    forge.behind[1] = 2
+    forge.update_ok = False
+    forge.set_ci("renovate/1@1", "failing")
+    fixer = FakeFixer(forge)
+    butler(forge, fixer, cfg(), no_sleep).process_repo("o/r")
+    assert forge.updated == [] and len(fixer.calls) == 1 and forge.merged == [1]
+
+
+def test_repair_tells_the_agent_to_fix_any_cause_and_keeps_its_reasons(no_sleep):
+    forge = FakeForge([red_pr(1)])
+    forge.rerunnable = False
+    forge.set_ci("renovate/1@1", "failing")
+    fixer = FakeFixer(forge, changed=False)
+    events = []
+    sleep, now = no_sleep
+    c = cfg()
+    c.fix.max_attempts = 2
+    Butler(forge, fixer, c, log=lambda m, **e: events.append(e), sleep=sleep, now=now, fetch=FETCH).process_repo("o/r")
+    assert "flaky test" in fixer.calls[0]["context"]
+    assert "Its reason: fix 1. explained" in fixer.calls[1]["context"]
+    empty = [e for e in events if e.get("event") == "pr_fix_empty"]
+    assert [(e["summary"], e["explanation"]) for e in empty] == [("fix 1", "explained"), ("fix 2", "explained")]
+    gave_up = next(e for e in events if e.get("event") == "pr_fix_gave_up")
+    assert "fix 2. explained" in gave_up["last"]

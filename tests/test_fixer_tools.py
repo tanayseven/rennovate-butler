@@ -129,3 +129,51 @@ def test_run_agent_records_usage_and_asks_openrouter_for_cost(tmp_path):
     run_agent(Client(), "m", Workspace(tmp_path), "ctx", max_turns=3, log=lambda *_: None, usage=u)
     assert seen[0]["extra_body"] == {"usage": {"include": True}}
     assert (u.calls, u.input_tokens, u.output_tokens, u.cost_usd) == (1, 800, 50, 0.003)
+
+
+def test_mise_tools_from_workflows():
+    from renovate_butler.fixer import mise_tools_from_workflows
+
+    node_only = (
+        "jobs:\n  t:\n    steps:\n      - uses: jdx/mise-action@v5\n        with:\n          install_args: node\n"
+    )
+    everything = "jobs:\n  t:\n    steps:\n      - uses: jdx/mise-action@v5\n"
+    no_mise = "jobs:\n  t:\n    steps:\n      - uses: actions/setup-node@v6\n      - run: npm test\n"
+    assert mise_tools_from_workflows([node_only]) == ["node"]
+    assert mise_tools_from_workflows([node_only, everything]) == []
+    assert mise_tools_from_workflows([no_mise, "::bad yaml::["]) is None
+
+
+def test_checks_run_through_mise_when_the_workflow_uses_it(tmp_path, monkeypatch):
+    from renovate_butler import fixer
+
+    (tmp_path / "mise.toml").write_text('[tools]\nnode = "22.22.0"\n')
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(fixer.subprocess, "run", fake_run)
+    ws = Workspace(tmp_path, checks=["npm test"], mise_tools=["node"], check_timeout_s=1500)
+    assert ws.run_check(0).startswith("exit code 0")
+    ws.run_check(0)
+    assert calls == [
+        ["mise", "trust", "--yes", "."],
+        ["mise", "install", "node"],
+        ["mise", "exec", "--", "bash", "-eo", "pipefail", "-c", "npm test"],
+        ["mise", "exec", "--", "bash", "-eo", "pipefail", "-c", "npm test"],  # tools installed once
+    ]
+
+
+def test_checks_without_mise_run_directly(tmp_path, monkeypatch):
+    from renovate_butler import fixer
+
+    calls = []
+    monkeypatch.setattr(
+        fixer.subprocess,
+        "run",
+        lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    Workspace(tmp_path, checks=["make test"]).run_check(0)
+    assert calls == [["bash", "-eo", "pipefail", "-c", "make test"]]

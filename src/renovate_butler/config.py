@@ -33,6 +33,7 @@ class FixConfig:
     max_attempts: int = 3
     max_tool_turns: int = 40
     allow_local_checks: bool = False  # let the model run the workflow's `run:` steps locally
+    check_timeout_s: int = 1500  # per local check; long enough for a full browser test suite
     label: str = "renovate-butler"
 
 

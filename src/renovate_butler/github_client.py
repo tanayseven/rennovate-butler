@@ -81,6 +81,8 @@ class Forge(Protocol):
     def failed_runs(self, repo: str, sha: str) -> list[FailedRun]: ...
     def run_logs(self, repo: str, run_id: int) -> str: ...
     def rerun_failed(self, repo: str, sha: str) -> list[int]: ...
+    def behind_by(self, repo: str, pr: PRInfo) -> int: ...
+    def update_branch(self, repo: str, pr: PRInfo) -> bool: ...
     def file_at(self, repo: str, path: str, ref: str) -> str: ...
     def commit_patch(self, repo: str, sha: str) -> tuple[str, str]: ...
     def open_pr(self, repo: str, head: str, base: str, title: str, body: str, labels: list[str]) -> PRInfo: ...
@@ -198,6 +200,18 @@ class GitHubClient:
             if run.conclusion in FAILED_CONCLUSIONS and run.run_attempt == 1 and run.rerun_failed_jobs():
                 rerun.append(run.id)
         return rerun
+
+    def behind_by(self, repo: str, pr: PRInfo) -> int:
+        """How many commits the PR's base branch has that its head doesn't."""
+        return self._repo(repo).compare(pr.base_ref, pr.head_sha).behind_by
+
+    def update_branch(self, repo: str, pr: PRInfo) -> bool:
+        """Merge the base branch into the PR's branch (GitHub's "Update branch"). False if GitHub refused,
+        e.g. on a conflict, or because the head moved since `pr` was read."""
+        try:
+            return bool(self._repo(repo).get_pull(pr.number).update_branch(expected_head_sha=pr.head_sha))
+        except GithubException:
+            return False
 
     def run_logs(self, repo: str, run_id: int) -> str:
         run = self._repo(repo).get_workflow_run(run_id)

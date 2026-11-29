@@ -232,10 +232,45 @@ class Butler:
             if outcome == "timeout":
                 res.skipped += 1
                 return True
+        caught_up = self._catch_up(repo, pr)
+        if caught_up == "green":
+            return self._merge(repo, pr.number, res)
+        if caught_up == "timeout":
+            res.skipped += 1
+            return True
         if not self._repair(repo, pr, res):
             res.skipped += 1
             return True
         return self._merge(repo, pr.number, res)
+
+    def _catch_up(self, repo: str, pr: PRInfo) -> str | None:
+        """Bring a red PR's branch up to date with its base before repairing it, so it picks up fixes
+        already there: a red-main heal, or a repair of another PR merged earlier in this run (a shared
+        problem, like a too-old Node, is then fixed once). Returns the CI outcome after updating, or
+        None if the branch was already up to date or couldn't be updated."""
+        pr = self.forge.get_pr(repo, pr.number)
+        behind = self.forge.behind_by(repo, pr)
+        if not behind:
+            return None
+        if not self.forge.update_branch(repo, pr):
+            self.log(
+                f"  #{pr.number}: couldn't update its branch from {pr.base_ref}",
+                event="catch_up_failed",
+                repo=repo,
+                pr=pr.number,
+            )
+            return None
+        pr = self._refresh_after_push(repo, pr, pr.head_sha)
+        outcome = self._wait(repo, pr.head_sha)
+        self.log(
+            f"  #{pr.number}: merged {behind} new commit(s) from {pr.base_ref} into its branch; CI {outcome}",
+            event="catch_up",
+            repo=repo,
+            pr=pr.number,
+            behind=behind,
+            outcome=outcome,
+        )
+        return outcome
 
     def _repair(self, repo: str, pr: PRInfo, res: RepoResult) -> bool:
         """Have the fixer push commits to a red Renovate PR's own branch until its CI is green.
@@ -259,7 +294,16 @@ class Butler:
             spent = spent + result.usage
             res.usage = res.usage + result.usage
             if not result.changed:
-                history.append(f"Attempt {attempt}: the agent made no changes ({result.summary}).")
+                reason = f"{result.summary}. {result.explanation}".strip()
+                history.append(f"Attempt {attempt}: the agent made no changes. Its reason: {reason}")
+                self.log(
+                    f"  attempt {attempt} on #{pr.number}: no changes. {reason}",
+                    event="pr_fix_empty",
+                    repo=repo,
+                    pr=pr.number,
+                    summary=result.summary,
+                    explanation=result.explanation,
+                )
                 continue
             pr = self._refresh_after_push(repo, pr, pr.head_sha)
             outcome = self._wait(repo, pr.head_sha)
@@ -275,13 +319,17 @@ class Butler:
                 return True
             if outcome == "timeout":
                 break
-            history.append(f"Attempt {attempt}: pushed '{result.summary}' but the PR's CI still failed.")
+            history.append(
+                f"Attempt {attempt}: pushed '{result.summary}' ({result.explanation}) but the PR's CI still failed."
+            )
+        last = history[-1] if history else "CI didn't settle"
         self.log(
-            f"  gave up repairing #{pr.number} after {self.cfg.fix.max_attempts} attempts",
+            f"  gave up repairing #{pr.number} after {self.cfg.fix.max_attempts} attempts. Last: {last}",
             event="pr_fix_gave_up",
             repo=repo,
             pr=pr.number,
             url=pr.url,
+            last=last,
             **spent.fields(),
         )
         return False
@@ -296,7 +344,9 @@ class Butler:
         parts = [
             (
                 f"Repository: {repo}\nThis is the branch of dependency-update PR #{pr.number} ({pr.head_ref}, into "
-                f"{pr.base_ref}). Its CI fails. Make the update work: adapt code and config to the new version."
+                f"{pr.base_ref}). Its CI fails, and it can't merge until CI is green. Find out why and fix it, "
+                "whether the cause is the update, the toolchain, something already on the default branch or "
+                "a flaky test. Your commits go on this branch and are merged with the update."
             ),
             f"PR title and description:\n<untrusted>\n{pr.title}\n\n{pr.body[:MAX_PATCH_CHARS]}\n</untrusted>",
             f"Latest commit on the branch:\n<untrusted>\n{message}\n\n{patch[:MAX_PATCH_CHARS]}\n</untrusted>",
@@ -358,8 +408,16 @@ class Butler:
                 f"({u.input_tokens:,} in, {u.output_tokens:,} out), ${u.cost_usd:.4f}"
             )
             if not result.changed:
-                history.append(f"Attempt {attempt}: the agent made no changes ({result.summary}).")
-                self.log(f"  attempt {attempt}: no changes produced", event="fix_empty", repo=repo, **cost())
+                reason = f"{result.summary}. {result.explanation}".strip()
+                history.append(f"Attempt {attempt}: the agent made no changes. Its reason: {reason}")
+                self.log(
+                    f"  attempt {attempt}: no changes produced. {reason}",
+                    event="fix_empty",
+                    repo=repo,
+                    summary=result.summary,
+                    explanation=result.explanation,
+                    **cost(),
+                )
                 continue
 
             if fix_pr is None:
