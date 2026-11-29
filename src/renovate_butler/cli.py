@@ -29,6 +29,7 @@ def _fixer(cfg, token, log):
         model=cfg.fix.model,
         max_turns=cfg.fix.max_tool_turns,
         allow_checks=cfg.fix.allow_local_checks,
+        check_timeout_s=cfg.fix.check_timeout_s,
         log=log,
     )
     fx.check_model()

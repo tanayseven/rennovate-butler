@@ -23,7 +23,8 @@ fix:
   model: anthropic/claude-sonnet-5.5   # OpenRouter model id; checked at startup
   max_attempts: 3                      # fix attempts per red-main incident, and per red Renovate PR
   max_tool_turns: 40
-  allow_local_checks: false            # true = model may run the workflow's run: steps locally
+  allow_local_checks: true             # model runs the failing workflow's run: steps (with its mise tools) to reproduce and verify
+  check_timeout_s: 1500                # per check: a full browser test suite takes ~20 minutes
   label: renovate-butler
 
 poll:

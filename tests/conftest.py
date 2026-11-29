@@ -64,6 +64,9 @@ class FakeForge:
         self.next_pr = 900
         self.reruns: list[str] = []  # head SHAs whose failed jobs were re-run
         self.rerunnable = True  # False: the failures were already re-run once
+        self.behind: dict[int, int] = {}  # PR number -> commits its base has that it doesn't
+        self.updated: list[int] = []  # PRs whose branch was updated from their base
+        self.update_ok = True
 
     def set_ci(self, sha: str, *states: str) -> None:
         self.ci[sha] = list(states)
@@ -96,6 +99,17 @@ class FakeForge:
             return []
         self.reruns.append(sha)
         return [1]
+
+    def behind_by(self, repo, pr):
+        return self.behind.get(pr.number, 0)
+
+    def update_branch(self, repo, pr):
+        if not self.update_ok:
+            return False
+        self.updated.append(pr.number)
+        self.behind[pr.number] = 0
+        self.push(pr.head_ref)
+        return True
 
     def run_logs(self, repo, run_id):
         return "E   AssertionError: boom"

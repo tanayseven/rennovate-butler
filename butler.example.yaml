@@ -18,6 +18,7 @@ fix:
   max_attempts: 3                      # fix attempts per red-main incident, and per red Renovate PR
   max_tool_turns: 40
   allow_local_checks: false            # true = model may run the workflow's run: steps locally
+  check_timeout_s: 1500                # per local check
   label: renovate-butler
 
 poll:
