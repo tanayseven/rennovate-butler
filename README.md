@@ -1,6 +1,6 @@
 # renovate-butler
 
-Merges green, high-confidence Renovate PRs one at a time, watches `main` after each merge, and if `main` goes red, asks Claude Sonnet 5.5 (via OpenRouter) for a fix PR — retrying until `main` is green or the attempt cap is hit. Renovate PRs whose own CI is red get their failed jobs re-run once, and if they are still red, the same agent repairs them on their own branch before they are merged.
+Merges green, high-confidence Renovate PRs one at a time, watches `main` after each merge, and if `main` goes red, asks Claude Haiku 5.5 (via OpenRouter) for a fix PR — retrying until `main` is green or the attempt cap is hit. Renovate PRs whose own CI is red get their failed jobs re-run once, and if they are still red, the same agent repairs them on their own branch before they are merged.
 
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org)
 [![uv](https://img.shields.io/badge/uv-0.11.30-DE5FE9?style=flat&logo=uv&logoColor=white)](https://docs.astral.sh/uv/)
@@ -8,7 +8,7 @@ Merges green, high-confidence Renovate PRs one at a time, watches `main` after e
 [![Ruff](https://img.shields.io/badge/lint-Ruff-D7FF64?style=flat&logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![pytest](https://img.shields.io/badge/tests-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org)
 [![PyGithub](https://img.shields.io/badge/PyGithub-2.10-181717?style=flat&logo=github&logoColor=white)](https://pygithub.readthedocs.io)
-[![Claude Sonnet 5.5](https://img.shields.io/badge/Claude-Sonnet%205.5-D97757?style=flat&logo=claude&logoColor=white)](https://www.anthropic.com/claude)
+[![Claude Haiku 5.5](https://img.shields.io/badge/Claude-Haiku%205.5-D97757?style=flat&logo=claude&logoColor=white)](https://www.anthropic.com/claude)
 [![OpenRouter](https://img.shields.io/badge/via-OpenRouter-6566F1?style=flat)](https://openrouter.ai)
 [![Discord](https://img.shields.io/badge/alerts-Discord-5865F2?style=flat&logo=discord&logoColor=white)](#discord)
 
@@ -76,7 +76,7 @@ Confidence badges are images (the word is rendered into a PNG), so `confidence.p
 
 ## Healing loop
 
-When `main` is red: collect the failing jobs' logs, the workflow YAML and the last commit's diff, then run a tool-use agent on a temporary clone. The agent has `list_dir`, `read_file`, `grep`, `apply_edit`, `write_file` and `finish`, all confined to the clone, plus `run_check` if `fix.allow_local_checks` is true. That runs the workflow's own `run:` steps, minus any that touch secrets, with secret-looking env vars stripped, for up to `fix.check_timeout_s` each. If the workflow sets up its tools with `jdx/mise-action`, the checks run under `mise exec` with the same tools (its `install_args`, or everything in `mise.toml`), so they get the repo's Node, Python and so on rather than the runner's. This runs the repo's code, including newly updated dependencies, on the butler's runner, as the repo's own CI does. When the agent makes no change, its reason is logged and goes into the next attempt and the alert. The change is pushed to `butler/fix-main-<sha>-<ts>` and opened as a PR. If its CI fails, the next attempt continues on the same branch with the new logs. When green it is merged and `main` is watched again.
+When `main` is red: collect the failing jobs' logs, the workflow YAML and the last commit's diff, then run a tool-use agent on a temporary clone. The agent has `list_dir`, `read_file`, `grep`, `apply_edit`, `write_file` and `finish`, all confined to the clone, plus `run_check` if `fix.allow_local_checks` is true. That runs the workflow's own `run:` steps, minus any that touch secrets, with secret-looking env vars stripped, for up to `fix.check_timeout_s` each. If the workflow sets up its tools with `jdx/mise-action`, the checks run under `mise exec` with the same tools (its `install_args`, or everything in `mise.toml`), so they get the repo's Node, Python and so on rather than the runner's. This runs the repo's code, including newly updated dependencies, on the butler's runner, as the repo's own CI does. Every request is kept within `fix.max_context_tokens` and the model's context window, which `check_model` reads from OpenRouter at startup. Each turn resends the whole history, so before every call the agent drops the oldest tool output first (keeping the six most recent results), then trims the middle of the task context (keeping the start and the log tail), so a long repair can't overflow the window. When the agent makes no change, its reason is logged and goes into the next attempt and the alert. The change is pushed to `butler/fix-main-<sha>-<ts>` and opened as a PR. If its CI fails, the next attempt continues on the same branch with the new logs. When green it is merged and `main` is watched again.
 
 ## Red Renovate PRs
 

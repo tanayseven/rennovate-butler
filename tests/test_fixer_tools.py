@@ -177,3 +177,79 @@ def test_checks_without_mise_run_directly(tmp_path, monkeypatch):
     )
     Workspace(tmp_path, checks=["make test"]).run_check(0)
     assert calls == [["bash", "-eo", "pipefail", "-c", "make test"]]
+
+
+def _history(n_tools: int, tool_chars: int, context_chars: int = 100) -> list[dict]:
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "T" * context_chars}]
+    for i in range(n_tools):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}"}]})
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": str(i) * tool_chars})
+    return msgs
+
+
+def test_fit_messages_leaves_small_history_alone():
+    from renovate_butler.fixer import fit_messages
+
+    msgs = _history(3, 100)
+    before = [dict(m) for m in msgs]
+    assert fit_messages(msgs, 100_000)
+    assert msgs == before
+
+
+def test_fit_messages_drops_oldest_tool_output_first_and_keeps_pairs():
+    from renovate_butler.fixer import ELIDED, KEEP_RECENT_TOOL_RESULTS, estimate_tokens, fit_messages
+
+    msgs = _history(12, 3000)
+    budget = estimate_tokens(msgs) * 6 // 10  # reachable by dropping only the oldest results
+    assert fit_messages(msgs, budget)
+    assert estimate_tokens(msgs) <= budget
+    tools = [m for m in msgs if m["role"] == "tool"]
+    assert len(tools) == 12  # every tool call still has its result
+    assert tools[0]["content"] == ELIDED
+    assert all(t["content"] != ELIDED for t in tools[-KEEP_RECENT_TOOL_RESULTS:])
+    assert msgs[1]["content"] == "T" * 100  # task untouched while tool output could go
+
+
+def test_fit_messages_trims_middle_of_huge_task_context():
+    from renovate_butler.fixer import estimate_tokens, fit_messages
+
+    msgs = _history(0, 0, context_chars=0)
+    msgs[1]["content"] = "TASK" + "x" * 300_000 + "ERROR AT END"
+    assert fit_messages(msgs, 20_000)
+    assert estimate_tokens(msgs) <= 20_000
+    assert msgs[1]["content"].startswith("TASK") and msgs[1]["content"].endswith("ERROR AT END")
+    assert "removed to fit the context window" in msgs[1]["content"]
+
+
+def test_run_agent_keeps_every_request_within_budget(ws):
+    from renovate_butler.fixer import estimate_tokens
+
+    big = "z" * 30_000
+    (ws.root / "big.txt").write_text(big)
+    client = ScriptedClient(
+        [[_call(i, "read_file", path="big.txt")] for i in range(15)]
+        + [[_call(99, "finish", summary="s", explanation="e")]]
+    )
+    run_agent(client, "m", ws, "ctx", max_turns=20, log=lambda *_: None, context_tokens=30_000, max_output_tokens=4000)
+    for kw in client.seen:
+        assert kw["max_tokens"] == 4000
+        assert estimate_tokens(kw["messages"], kw["tools"]) <= 26_000
+
+
+def test_check_model_sizes_budget_from_openrouter(monkeypatch):
+    from renovate_butler.fixer import OpenRouterFixer
+
+    fx = OpenRouterFixer.__new__(OpenRouterFixer)
+    fx.model, fx.log, fx.max_context_tokens, fx.max_output_tokens = "a/m", lambda *_: None, 200_000, 8000
+    model = SimpleNamespace(
+        id="a/m", context_length=1_000_000, top_provider={"max_completion_tokens": 4096}, model_extra={}
+    )
+    fx.client = SimpleNamespace(models=SimpleNamespace(list=lambda: [model]))
+    fx.check_model()
+    assert (fx.context_tokens, fx.max_output_tokens) == (200_000, 4096)
+    model.context_length = 64_000
+    fx.check_model()
+    assert fx.context_tokens == 64_000
+    fx.model = "a/missing"
+    with pytest.raises(RuntimeError, match="no model"):
+        fx.check_model()
