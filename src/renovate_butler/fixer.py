@@ -27,6 +27,10 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 MAX_READ_BYTES = 60_000
 MAX_TOOL_OUTPUT = 12_000
 CHECK_TIMEOUT_S = 1500  # default per check; diwali's browser tests alone take ~20 minutes
+MAX_OUTPUT_TOKENS = 8000
+CHARS_PER_TOKEN = 3  # conservative: code, logs and JSON tokenize denser than prose
+KEEP_RECENT_TOOL_RESULTS = 6
+ELIDED = "(older tool output removed to fit the context window; call the tool again if you need it)"
 
 SYSTEM_PROMPT = """You are renovate-butler's repair agent. A branch of a GitHub repository
 has a failing CI pipeline: either the default branch, usually right after a
@@ -352,6 +356,52 @@ TOOLS = [
 ]
 
 
+def estimate_tokens(messages: list[dict], tools: list[dict] | None = None) -> int:
+    """Rough upper estimate of the prompt size in tokens."""
+    return len(json.dumps(messages)) // CHARS_PER_TOKEN + len(json.dumps(tools or [])) // CHARS_PER_TOKEN
+
+
+def _shrink_middle(text: str, max_chars: int) -> str:
+    """Keep the start (the task) and the end (the log tail, where errors are) of `text`."""
+    if len(text) <= max_chars:
+        return text
+    head = max_chars // 3
+    tail = max(max_chars - head - 100, 0)
+    return (
+        text[:head] + f"\n…({len(text) - head - tail:,} characters removed to fit the context window)…\n" + text[-tail:]
+    )
+
+
+def fit_messages(messages: list[dict], budget: int, tools: list[dict] | None = None) -> bool:
+    """Shrink `messages` in place until they fit in `budget` tokens. Returns whether they fit.
+
+    Tool calls and their results stay paired (the API requires it); only contents shrink.
+    Order: the oldest tool results first, keeping the most recent few; then the initial
+    task context (middle out); then the remaining tool results except the latest."""
+
+    def fits() -> bool:
+        return estimate_tokens(messages, tools) <= budget
+
+    if fits():
+        return True
+    tool_idx = [i for i, m in enumerate(messages) if m["role"] == "tool" and m["content"] != ELIDED]
+    for i in tool_idx[:-KEEP_RECENT_TOOL_RESULTS]:
+        messages[i]["content"] = ELIDED
+        if fits():
+            return True
+    user = next((m for m in messages if m["role"] == "user"), None)
+    if user is not None:
+        over_chars = (estimate_tokens(messages, tools) - budget) * CHARS_PER_TOKEN
+        user["content"] = _shrink_middle(user["content"], max(len(user["content"]) - over_chars - 1000, 2000))
+        if fits():
+            return True
+    for i in tool_idx[-KEEP_RECENT_TOOL_RESULTS:-1]:
+        messages[i]["content"] = ELIDED
+        if fits():
+            return True
+    return fits()
+
+
 def run_agent(
     client,
     model: str,
@@ -361,19 +411,27 @@ def run_agent(
     log: Callable[[str], None] = print,
     allow_checks: bool = False,
     usage: Usage | None = None,
+    context_tokens: int | None = None,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> tuple[str, str]:
-    """Drive the tool-use loop. Returns (summary, explanation); adds each call's usage to `usage`."""
+    """Drive the tool-use loop. Returns (summary, explanation); adds each call's usage to `usage`.
+
+    `context_tokens` is the prompt-plus-output limit to stay under (the model's context
+    window, or a lower budget). Before each call the history is shrunk to fit it."""
     tools = [t for t in TOOLS if allow_checks or t["function"]["name"] != "run_check"]
     user = context
     if allow_checks:
         user += f"\n\nLocal checks you may run with run_check:\n{ws.describe_checks()}"
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
+    budget = context_tokens - max_output_tokens if context_tokens else None
     for _turn in range(max_turns):
+        if budget is not None and not fit_messages(messages, budget, tools):
+            log(f"    warning: prompt is still over the {budget:,}-token budget after shrinking")
         resp = client.chat.completions.create(
             model=model,
             messages=messages,
             tools=tools,
-            max_tokens=8000,
+            max_tokens=max_output_tokens,
             extra_body={"usage": {"include": True}},  # OpenRouter: report the billed cost in `usage.cost`
         )
         if usage is not None:
@@ -429,6 +487,7 @@ class OpenRouterFixer:
         allow_checks: bool = False,
         log: Callable[[str], None] = print,
         check_timeout_s: int = CHECK_TIMEOUT_S,
+        max_context_tokens: int | None = None,
     ):
         from openai import OpenAI
 
@@ -439,12 +498,31 @@ class OpenRouterFixer:
         self.allow_checks = allow_checks
         self.check_timeout_s = check_timeout_s
         self.log = log
+        # Budget until check_model reads the model's real limits from OpenRouter.
+        self.context_tokens = max_context_tokens
+        self.max_context_tokens = max_context_tokens
+        self.max_output_tokens = MAX_OUTPUT_TOKENS
 
     def check_model(self) -> None:
-        ids = [m.id for m in self.client.models.list()]
-        if self.model not in ids:
-            similar = [i for i in ids if "claude" in i and "sonnet" in i]
-            raise RuntimeError(f"OpenRouter has no model {self.model!r}. Claude Sonnet models: {similar}")
+        """Check the model exists, and size the prompt budget to its context window."""
+        models = {m.id: m for m in self.client.models.list()}
+        m = models.get(self.model)
+        if m is None:
+            similar = sorted(i for i in models if i.startswith("anthropic/"))
+            raise RuntimeError(f"OpenRouter has no model {self.model!r}. Anthropic models: {similar}")
+        window = getattr(m, "context_length", None) or (m.model_extra or {}).get("context_length")
+        top = getattr(m, "top_provider", None) or (m.model_extra or {}).get("top_provider") or {}
+        max_out = top.get("max_completion_tokens") if isinstance(top, dict) else None
+        if max_out:
+            self.max_output_tokens = min(MAX_OUTPUT_TOKENS, int(max_out))
+        limits = [int(x) for x in (window, self.max_context_tokens) if x]
+        self.context_tokens = min(limits) if limits else None
+        self.log(
+            f"  model {self.model}: context window {int(window):,} tokens, using up to "
+            f"{self.context_tokens:,} per request"
+            if window and self.context_tokens
+            else f"  model {self.model}: context window unknown"
+        )
 
     def _git(self, *args: str, cwd: Path | None = None) -> str:
         basic = base64.b64encode(f"x-access-token:{self.token}".encode()).decode()
@@ -471,7 +549,16 @@ class OpenRouterFixer:
             )
             usage = Usage()
             summary, explanation = run_agent(
-                self.client, self.model, ws, context, self.max_turns, self.log, self.allow_checks, usage
+                self.client,
+                self.model,
+                ws,
+                context,
+                self.max_turns,
+                self.log,
+                self.allow_checks,
+                usage,
+                self.context_tokens,
+                self.max_output_tokens,
             )
             self._git("add", "-A", cwd=tmp)
             if not self._git("status", "--porcelain", cwd=tmp).strip():

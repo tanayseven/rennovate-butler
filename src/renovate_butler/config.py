@@ -29,11 +29,14 @@ class MergeConfig:
 
 @dataclass
 class FixConfig:
-    model: str = "anthropic/claude-sonnet-5.5"
+    model: str = "anthropic/claude-haiku-5.5"
     max_attempts: int = 3
     max_tool_turns: int = 40
     allow_local_checks: bool = False  # let the model run the workflow's `run:` steps locally
     check_timeout_s: int = 1500  # per local check; long enough for a full browser test suite
+    # Prompt + output tokens per request. Each turn resends the whole history, so this caps
+    # the cost of a turn; it is also capped at the model's context window.
+    max_context_tokens: int = 200_000
     label: str = "renovate-butler"
 
 
