@@ -7,6 +7,10 @@ repos:
   - tanayseven/diwali
   - tanayseven/breakout-ebitengine
   - tanayseven/blog.tanay.tech
+  - tanayseven/amateur-aviation-presentation
+  - tanayseven/free-mind
+  - tanayseven/physical-trainer
+  - tanayseven/celebrations
 main_branch: main
 
 merge:
