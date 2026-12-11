@@ -10,6 +10,7 @@ repos:
   - tanayseven/free-mind
   - tanayseven/physical-trainer
   - tanayseven/celebrations
+  - tanayseven/rennovate-butler
 main_branch: main
 
 merge:
