@@ -236,20 +236,92 @@ def test_run_agent_keeps_every_request_within_budget(ws):
         assert estimate_tokens(kw["messages"], kw["tools"]) <= 26_000
 
 
-def test_check_model_sizes_budget_from_openrouter(monkeypatch):
+def _fixer(models, model="a/m", fallback=None):
     from renovate_butler.fixer import OpenRouterFixer
 
     fx = OpenRouterFixer.__new__(OpenRouterFixer)
-    fx.model, fx.log, fx.max_context_tokens, fx.max_output_tokens = "a/m", lambda *_: None, 200_000, 8000
-    model = SimpleNamespace(
-        id="a/m", context_length=1_000_000, top_provider={"max_completion_tokens": 4096}, model_extra={}
+    fx.model, fx.fallback_model, fx.log, fx.max_context_tokens, fx.limits = (
+        model,
+        fallback,
+        lambda *_: None,
+        200_000,
+        {},
     )
-    fx.client = SimpleNamespace(models=SimpleNamespace(list=lambda: [model]))
+    fx.client = SimpleNamespace(models=SimpleNamespace(list=lambda: models))
+    return fx
+
+
+def _model(id, window=1_000_000, max_out=4096):
+    return SimpleNamespace(
+        id=id, context_length=window, top_provider={"max_completion_tokens": max_out}, model_extra={}
+    )
+
+
+def test_check_model_sizes_budget_from_openrouter():
+    model = _model("a/m")
+    fx = _fixer([model])
     fx.check_model()
-    assert (fx.context_tokens, fx.max_output_tokens) == (200_000, 4096)
+    assert fx._limits("a/m") == (200_000, 4096)
     model.context_length = 64_000
     fx.check_model()
-    assert fx.context_tokens == 64_000
+    assert fx._limits("a/m") == (64_000, 4096)
     fx.model = "a/missing"
     with pytest.raises(RuntimeError, match="no model"):
         fx.check_model()
+
+
+def test_check_model_sizes_the_fallback_too():
+    fx = _fixer([_model("a/m"), _model("a/big", window=100_000, max_out=16_000)], fallback="a/big")
+    fx.check_model()
+    assert fx._limits("a/big") == (100_000, 8000)
+
+
+def test_check_model_drops_a_missing_fallback():
+    fx = _fixer([_model("a/m")], fallback="a/gone")
+    fx.check_model()
+    assert (fx.model, fx.fallback_model) == ("a/m", None)
+
+
+def test_check_model_uses_the_fallback_when_the_model_is_missing():
+    fx = _fixer([_model("a/big")], model="a/gone", fallback="a/big")
+    fx.check_model()
+    assert (fx.model, fx.fallback_model) == ("a/big", None)
+
+
+def _recording_fixer(fail_on=()):
+    from openai import APIConnectionError
+
+    from renovate_butler.fixer import FixResult
+
+    fx = _fixer([], fallback="a/big")
+    used = []
+
+    def fix_with(model, usage, repo, base, branch, *rest):
+        used.append(model)
+        if model in fail_on:
+            raise APIConnectionError(request=None)
+        return FixResult(branch, True, "s", "e", usage, model)
+
+    fx._fix_with = fix_with
+    return fx, used
+
+
+def test_fix_uses_the_model_until_asked_to_escalate():
+    fx, used = _recording_fixer()
+    assert fx.fix("o/r", "main", "b", True, "ctx", []).model == "a/m"
+    assert fx.fix("o/r", "main", "b", True, "ctx", [], escalate=True).model == "a/big"
+    assert used == ["a/m", "a/big"]
+
+
+def test_fix_retries_on_the_fallback_when_the_model_errors():
+    fx, used = _recording_fixer(fail_on={"a/m"})
+    assert fx.fix("o/r", "main", "b", True, "ctx", []).model == "a/big"
+    assert used == ["a/m", "a/big"]
+
+
+def test_fix_raises_when_the_fallback_errors_too():
+    from openai import APIError
+
+    fx, _ = _recording_fixer(fail_on={"a/m", "a/big"})
+    with pytest.raises(APIError):
+        fx.fix("o/r", "main", "b", True, "ctx", [])

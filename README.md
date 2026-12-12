@@ -1,6 +1,6 @@
 # renovate-butler
 
-Merges green, high-confidence Renovate PRs one at a time, watches `main` after each merge, and if `main` goes red, asks Claude Haiku 5.5 (via OpenRouter) for a fix PR — retrying until `main` is green or the attempt cap is hit. Renovate PRs whose own CI is red get their failed jobs re-run once, and if they are still red, the same agent repairs them on their own branch before they are merged.
+Merges green, high-confidence Renovate PRs one at a time, watches `main` after each merge, and if `main` goes red, asks Claude Haiku 5.5 (via OpenRouter) for a fix PR — handing over to Claude Sonnet 5.5 if Haiku can't fix it or isn't available, and retrying until `main` is green or the attempt cap is hit. Renovate PRs whose own CI is red get their failed jobs re-run once, and if they are still red, the same agent repairs them on their own branch before they are merged.
 
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org)
 [![uv](https://img.shields.io/badge/uv-0.11.30-DE5FE9?style=flat&logo=uv&logoColor=white)](https://docs.astral.sh/uv/)
@@ -9,6 +9,7 @@ Merges green, high-confidence Renovate PRs one at a time, watches `main` after e
 [![pytest](https://img.shields.io/badge/tests-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org)
 [![PyGithub](https://img.shields.io/badge/PyGithub-2.10-181717?style=flat&logo=github&logoColor=white)](https://pygithub.readthedocs.io)
 [![Claude Haiku 5.5](https://img.shields.io/badge/Claude-Haiku%205.5-D97757?style=flat&logo=claude&logoColor=white)](https://www.anthropic.com/claude)
+[![Claude Sonnet 5.5](https://img.shields.io/badge/fallback-Sonnet%205.5-D97757?style=flat&logo=claude&logoColor=white)](https://www.anthropic.com/claude)
 [![OpenRouter](https://img.shields.io/badge/via-OpenRouter-6566F1?style=flat)](https://openrouter.ai)
 [![Discord](https://img.shields.io/badge/alerts-Discord-5865F2?style=flat&logo=discord&logoColor=white)](#discord)
 
@@ -96,6 +97,8 @@ Set `DISCORD_WEBHOOK_URL` (a channel webhook: Edit Channel → Integrations → 
 - a summary after every run (green when every repo's `main` is green, red otherwise);
 - one alert per merged Renovate PR, once CI on `main` has run on the merge: passed ✅, failed ❌ (the fix loop starts), no CI, or didn't finish in time;
 - live alerts when `main` is already red at the start, a fix PR is opened or merged, a red Renovate PR is repaired or given up on, the butler gives up, or the run crashes.
+
+**Models.** Every fix attempt, whether healing `main` or repairing a Renovate PR, starts on `fix.model` (Haiku 5.5). After `fix.escalate_after` failed attempts the rest go to `fix.fallback_model` (Sonnet 5.5), up to `fix.max_attempts` in all. If a request to `fix.model` fails (an outage, a rate limit, a removed model), that attempt is re-run on the fallback straight away. At startup both are checked against OpenRouter: if `fix.model` is missing the fallback does every attempt, and a missing fallback is dropped with a warning. The fix commit names the model that wrote it.
 
 Model cost is shown in the alerts: fix alerts carry the tokens (in/out) and dollar cost of that fix so far, as billed by OpenRouter, and name the Renovate PR whose merge broke `main`; merge alerts show $0, since merging never calls the model. The run summary adds the cost per repo and the total. The same numbers (`llm_calls`, `input_tokens`, `output_tokens`, `cost_usd`, `cause_pr`) are on the fix events in `butler.log.jsonl`.
 

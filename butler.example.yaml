@@ -16,7 +16,9 @@ merge:
 fix:
   model: anthropic/claude-haiku-5.5    # OpenRouter model id; checked at startup, with its context window
   max_context_tokens: 200000           # per request; also capped at the model's window. Older tool output is dropped to fit
-  max_attempts: 3                      # fix attempts per red-main incident, and per red Renovate PR
+  fallback_model: anthropic/claude-sonnet-5.5  # takes over after escalate_after failed attempts, or when model errors
+  escalate_after: 5                    # attempts on model before switching to fallback_model
+  max_attempts: 10                     # fix attempts per red-main incident, and per red Renovate PR
   max_tool_turns: 40
   allow_local_checks: false            # true = model may run the workflow's run: steps locally
   check_timeout_s: 1500                # per local check

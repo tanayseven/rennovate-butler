@@ -107,11 +107,19 @@ class FixResult:
     summary: str
     explanation: str
     usage: Usage = field(default_factory=Usage)
+    model: str = ""  # the model that produced this result
 
 
 class Fixer(Protocol):
     def fix(
-        self, repo: str, base: str, branch: str, continue_branch: bool, context: str, workflows: list[str]
+        self,
+        repo: str,
+        base: str,
+        branch: str,
+        continue_branch: bool,
+        context: str,
+        workflows: list[str],
+        escalate: bool = False,
     ) -> FixResult: ...
 
 
@@ -488,41 +496,60 @@ class OpenRouterFixer:
         log: Callable[[str], None] = print,
         check_timeout_s: int = CHECK_TIMEOUT_S,
         max_context_tokens: int | None = None,
+        fallback_model: str | None = None,
     ):
         from openai import OpenAI
 
         self.client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=api_key)
         self.token = token
         self.model = model
+        # A stronger model for later attempts, and for any attempt where `model` errors.
+        self.fallback_model = fallback_model if fallback_model and fallback_model != model else None
         self.max_turns = max_turns
         self.allow_checks = allow_checks
         self.check_timeout_s = check_timeout_s
         self.log = log
-        # Budget until check_model reads the model's real limits from OpenRouter.
-        self.context_tokens = max_context_tokens
         self.max_context_tokens = max_context_tokens
-        self.max_output_tokens = MAX_OUTPUT_TOKENS
+        # (prompt+output budget, max output tokens) per model, until check_model reads
+        # each model's real limits from OpenRouter.
+        self.limits: dict[str, tuple[int | None, int]] = {}
+
+    def _limits(self, model: str) -> tuple[int | None, int]:
+        return self.limits.get(model, (self.max_context_tokens, MAX_OUTPUT_TOKENS))
 
     def check_model(self) -> None:
-        """Check the model exists, and size the prompt budget to its context window."""
+        """Check the models exist, and size each one's prompt budget to its context window.
+
+        If the main model is missing but the fallback is there, the fallback does every attempt.
+        If only the fallback is missing, it is dropped with a warning."""
         models = {m.id: m for m in self.client.models.list()}
-        m = models.get(self.model)
-        if m is None:
-            similar = sorted(i for i in models if i.startswith("anthropic/"))
-            raise RuntimeError(f"OpenRouter has no model {self.model!r}. Anthropic models: {similar}")
-        window = getattr(m, "context_length", None) or (m.model_extra or {}).get("context_length")
-        top = getattr(m, "top_provider", None) or (m.model_extra or {}).get("top_provider") or {}
-        max_out = top.get("max_completion_tokens") if isinstance(top, dict) else None
-        if max_out:
-            self.max_output_tokens = min(MAX_OUTPUT_TOKENS, int(max_out))
-        limits = [int(x) for x in (window, self.max_context_tokens) if x]
-        self.context_tokens = min(limits) if limits else None
-        self.log(
-            f"  model {self.model}: context window {int(window):,} tokens, using up to "
-            f"{self.context_tokens:,} per request"
-            if window and self.context_tokens
-            else f"  model {self.model}: context window unknown"
-        )
+        anthropic = sorted(i for i in models if i.startswith("anthropic/"))
+        if self.fallback_model and self.fallback_model not in models:
+            self.log(f"  warning: OpenRouter has no fallback model {self.fallback_model!r}; not using one")
+            self.fallback_model = None
+        if self.model not in models:
+            if not self.fallback_model:
+                raise RuntimeError(f"OpenRouter has no model {self.model!r}. Anthropic models: {anthropic}")
+            self.log(
+                f"  warning: OpenRouter has no model {self.model!r}; using {self.fallback_model} for every attempt"
+            )
+            self.model, self.fallback_model = self.fallback_model, None
+        for model_id in filter(None, (self.model, self.fallback_model)):
+            m = models[model_id]
+            extra = m.model_extra or {}
+            window = getattr(m, "context_length", None) or extra.get("context_length")
+            top = getattr(m, "top_provider", None) or extra.get("top_provider") or {}
+            max_out = top.get("max_completion_tokens") if isinstance(top, dict) else None
+            out = min(MAX_OUTPUT_TOKENS, int(max_out)) if max_out else MAX_OUTPUT_TOKENS
+            caps = [int(x) for x in (window, self.max_context_tokens) if x]
+            budget = min(caps) if caps else None
+            self.limits[model_id] = (budget, out)
+            role = "fallback model" if model_id == self.fallback_model else "model"
+            self.log(
+                f"  {role} {model_id}: context window {int(window):,} tokens, using up to {budget:,} per request"
+                if window and budget
+                else f"  {role} {model_id}: context window unknown"
+            )
 
     def _git(self, *args: str, cwd: Path | None = None) -> str:
         basic = base64.b64encode(f"x-access-token:{self.token}".encode()).decode()
@@ -533,7 +560,41 @@ class OpenRouterFixer:
         return proc.stdout
 
     def fix(
-        self, repo: str, base: str, branch: str, continue_branch: bool, context: str, workflows: list[str]
+        self,
+        repo: str,
+        base: str,
+        branch: str,
+        continue_branch: bool,
+        context: str,
+        workflows: list[str],
+        escalate: bool = False,
+    ) -> FixResult:
+        """One fix attempt. `escalate` asks for the fallback model. If the main model's
+        requests fail (outage, rate limit, removed model), the attempt is re-run on the fallback."""
+        from openai import APIError
+
+        model = self.fallback_model if escalate and self.fallback_model else self.model
+        usage = Usage()
+        try:
+            return self._fix_with(model, usage, repo, base, branch, continue_branch, context, workflows)
+        except APIError as e:
+            if not self.fallback_model or model == self.fallback_model:
+                raise
+            self.log(
+                f"    model {model} failed ({type(e).__name__}: {str(e)[:200]}); retrying with {self.fallback_model}"
+            )
+            return self._fix_with(self.fallback_model, usage, repo, base, branch, continue_branch, context, workflows)
+
+    def _fix_with(
+        self,
+        model: str,
+        usage: Usage,
+        repo: str,
+        base: str,
+        branch: str,
+        continue_branch: bool,
+        context: str,
+        workflows: list[str],
     ) -> FixResult:
         tmp = Path(tempfile.mkdtemp(prefix="renovate-butler-"))
         try:
@@ -547,27 +608,28 @@ class OpenRouterFixer:
                 mise_tools_from_workflows(workflows),
                 self.check_timeout_s,
             )
-            usage = Usage()
+            context_tokens, max_output_tokens = self._limits(model)
+            self.log(f"    using {model}")
             summary, explanation = run_agent(
                 self.client,
-                self.model,
+                model,
                 ws,
                 context,
                 self.max_turns,
                 self.log,
                 self.allow_checks,
                 usage,
-                self.context_tokens,
-                self.max_output_tokens,
+                context_tokens,
+                max_output_tokens,
             )
             self._git("add", "-A", cwd=tmp)
             if not self._git("status", "--porcelain", cwd=tmp).strip():
-                return FixResult(branch, False, summary, explanation, usage)
+                return FixResult(branch, False, summary, explanation, usage, model)
             # A heal branch fixes the default branch; anything else is a Renovate PR's own branch.
             scope = base if branch.startswith("butler/") else "deps"
-            msg = f"fix({scope}): {summary}\n\n{explanation}\n\nGenerated by renovate-butler using {self.model}."
+            msg = f"fix({scope}): {summary}\n\n{explanation}\n\nGenerated by renovate-butler using {model}."
             self._git("commit", "-m", msg, cwd=tmp)
             self._git("push", "origin", f"HEAD:refs/heads/{branch}", cwd=tmp)
-            return FixResult(branch, True, summary, explanation, usage)
+            return FixResult(branch, True, summary, explanation, usage, model)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

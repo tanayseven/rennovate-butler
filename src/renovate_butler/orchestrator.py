@@ -290,7 +290,9 @@ class Butler:
                 attempt=attempt,
             )
             context, workflows = self._pr_context(repo, pr, history)
-            result = self.fixer.fix(repo, pr.base_ref, pr.head_ref, True, context, workflows)
+            result = self.fixer.fix(
+                repo, pr.base_ref, pr.head_ref, True, context, workflows, escalate=self._escalate(attempt)
+            )
             spent = spent + result.usage
             res.usage = res.usage + result.usage
             if not result.changed:
@@ -399,7 +401,9 @@ class Butler:
                 repo=repo,
                 attempt=attempt,
             )
-            result = self.fixer.fix(repo, main, branch, fix_pr is not None, context, workflows)
+            result = self.fixer.fix(
+                repo, main, branch, fix_pr is not None, context, workflows, escalate=self._escalate(attempt)
+            )
             spent = spent + result.usage
             res.usage = res.usage + result.usage
             u = result.usage
@@ -488,6 +492,10 @@ class Butler:
                 + "\n".join(f"- {h}" for h in history),
             )
         return False
+
+    def _escalate(self, attempt: int) -> bool:
+        """Whether this attempt goes to the fallback model: once `escalate_after` attempts have failed."""
+        return attempt > self.cfg.fix.escalate_after
 
     def _refresh_after_push(self, repo: str, pr: PRInfo, old_head: str) -> PRInfo:
         """GitHub takes a moment to see a pushed commit on the PR."""

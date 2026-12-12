@@ -27,6 +27,7 @@ def _fixer(cfg, token, log):
         token=token,
         api_key=config_mod.openrouter_key(),
         model=cfg.fix.model,
+        fallback_model=cfg.fix.fallback_model,
         max_turns=cfg.fix.max_tool_turns,
         allow_checks=cfg.fix.allow_local_checks,
         check_timeout_s=cfg.fix.check_timeout_s,
