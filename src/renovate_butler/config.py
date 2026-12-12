@@ -30,6 +30,10 @@ class MergeConfig:
 @dataclass
 class FixConfig:
     model: str = "anthropic/claude-haiku-5.5"
+    # Takes over after `escalate_after` failed attempts, and for any attempt where `model`'s
+    # requests fail. None = always `model`.
+    fallback_model: str | None = None
+    escalate_after: int = 2
     max_attempts: int = 3
     max_tool_turns: int = 40
     allow_local_checks: bool = False  # let the model run the workflow's `run:` steps locally
@@ -69,6 +73,8 @@ class Config:
             raise ValueError("config: merge.method must be merge, squash or rebase")
         if self.fix.max_attempts < 1:
             raise ValueError("config: fix.max_attempts must be >= 1")
+        if self.fix.escalate_after < 0:
+            raise ValueError("config: fix.escalate_after must be >= 0")
 
 
 def load(path: str | Path) -> Config:

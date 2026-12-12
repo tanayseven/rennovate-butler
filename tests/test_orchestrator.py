@@ -13,8 +13,8 @@ class FakeFixer:
         self.changed = changed
         self.calls = []
 
-    def fix(self, repo, base, branch, continue_branch, context, workflows):
-        self.calls.append({"branch": branch, "continue": continue_branch, "context": context})
+    def fix(self, repo, base, branch, continue_branch, context, workflows, escalate=False):
+        self.calls.append({"branch": branch, "continue": continue_branch, "context": context, "escalate": escalate})
         if continue_branch and self.changed:
             self.forge.push(branch)
         return FixResult(branch, self.changed, f"fix {len(self.calls)}", "explained")
@@ -341,3 +341,13 @@ def test_repair_tells_the_agent_to_fix_any_cause_and_keeps_its_reasons(no_sleep)
     assert [(e["summary"], e["explanation"]) for e in empty] == [("fix 1", "explained"), ("fix 2", "explained")]
     gave_up = next(e for e in events if e.get("event") == "pr_fix_gave_up")
     assert "fix 2. explained" in gave_up["last"]
+
+
+def test_repair_attempts_escalate_to_the_fallback_after_escalate_after(no_sleep):
+    forge = FakeForge([make_pr(1)])
+    forge.ci_state = lambda repo, sha: "failing" if ("@" in sha or sha == "merge1") else "passing"
+    fixer = FakeFixer(forge, changed=False)
+    c = cfg()
+    c.fix.max_attempts, c.fix.escalate_after = 4, 2
+    butler(forge, fixer, c, no_sleep).process_repo("o/r")
+    assert [call["escalate"] for call in fixer.calls][:4] == [False, False, True, True]
