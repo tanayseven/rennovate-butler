@@ -6,7 +6,7 @@ locked_verify_provenance = true
 minimum_release_age = "7d"
 
 [tools]
-uv = "0.13.17"
+uv = "0.14.0"
 python = "3.12"
 
 [tasks.test]
