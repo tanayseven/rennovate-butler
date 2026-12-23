@@ -65,6 +65,7 @@ class RepoResult:
     fix_prs: list[int] = field(default_factory=list)
     main_green: bool = False
     note: str = ""
+    stopped: bool = False  # an error ended this repo early; `note` says which
     usage: Usage = field(default_factory=Usage)  # model usage of every fix attempt in this repo
 
 
@@ -90,16 +91,20 @@ class Butler:
     def run(self) -> list[RepoResult]:
         results = []
         for repo in self.cfg.repos:
+            res = RepoResult(repo)
+            results.append(res)
             try:
-                results.append(self.process_repo(repo))
+                self.process_repo(repo, res)
             except Exception as e:  # noqa: BLE001 - one broken repo must not stop the others
                 note = describe_error(e)
                 self.log(f"  error: {note}", event="repo_error", repo=repo, error=repr(e))
-                results.append(RepoResult(repo, note=f"error: {note}"))
+                # Keep what was already done: merges, model usage and main's last known state.
+                res.note, res.stopped = f"error: {note}", True
         return results
 
-    def process_repo(self, repo: str) -> RepoResult:
-        res = RepoResult(repo)
+    def process_repo(self, repo: str, res: RepoResult | None = None) -> RepoResult:
+        """Process one repo, recording progress in `res` so it survives an error part-way."""
+        res = res or RepoResult(repo)
         main = self.cfg.main_branch
         self.log(f"== {repo}")
 
@@ -115,6 +120,7 @@ class Butler:
             )
             if not self.heal(repo, res):
                 return res
+        res.main_green = True
 
         verdicts = scanner.scan(self.forge, repo, self.cfg.merge, self.fetch)
         self.log(scanner.format_report(verdicts))
@@ -134,7 +140,6 @@ class Butler:
             if not self._retry_or_repair(repo, pr, rerun[pr.number], res):
                 return res
 
-        res.main_green = True
         self.log(f"  {main} is green", event="main_green", repo=repo)
         return res
 
@@ -156,6 +161,7 @@ class Butler:
             return True
         merge_sha = self.forge.merge(repo, pr.number, self.cfg.merge.method, pr.head_sha)
         res.merged.append(pr.number)
+        res.main_green = False  # until CI on the merge commit says otherwise
         self.log(
             f"  merged #{pr.number} ({fresh.confidence}, {','.join(sorted(fresh.update_types))}) -> {merge_sha[:7]}",
             event="merged",
@@ -180,7 +186,9 @@ class Butler:
             return False
         if outcome == "red":
             self.log(f"  {main} went red after #{pr.number}", event="main_red", repo=repo, sha=merge_sha, pr=pr.number)
-            return self.heal(repo, res, cause_pr=pr.number)
+            res.main_green = self.heal(repo, res, cause_pr=pr.number)
+            return res.main_green
+        res.main_green = True
         return True
 
     # ------------------------------------------------------------------ red Renovate PRs

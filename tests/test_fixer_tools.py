@@ -325,3 +325,20 @@ def test_fix_raises_when_the_fallback_errors_too():
     fx, _ = _recording_fixer(fail_on={"a/m", "a/big"})
     with pytest.raises(APIError):
         fx.fix("o/r", "main", "b", True, "ctx", [])
+
+
+def test_fix_does_not_try_the_fallback_when_out_of_credits():
+    from openai import APIStatusError
+
+    fx = _fixer([], fallback="a/big")
+    used = []
+
+    def fix_with(model, *rest):
+        used.append(model)
+        resp = SimpleNamespace(status_code=402, request=None, headers={})
+        raise APIStatusError("more credits", response=resp, body=None)
+
+    fx._fix_with = fix_with
+    with pytest.raises(APIStatusError):
+        fx.fix("o/r", "main", "b", True, "ctx", [])
+    assert used == ["a/m"]

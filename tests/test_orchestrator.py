@@ -351,3 +351,25 @@ def test_repair_attempts_escalate_to_the_fallback_after_escalate_after(no_sleep)
     c.fix.max_attempts, c.fix.escalate_after = 4, 2
     butler(forge, fixer, c, no_sleep).process_repo("o/r")
     assert [call["escalate"] for call in fixer.calls][:4] == [False, False, True, True]
+
+
+class BrokeFixer:
+    def fix(self, *a, **k):
+        raise RuntimeError("402: more credits")
+
+
+def test_error_while_repairing_a_pr_keeps_merges_and_green_main(no_sleep):
+    forge = FakeForge([make_pr(1), red_pr(2)])
+    forge.set_ci("renovate/2@1", "failing")
+    [res] = butler(forge, BrokeFixer(), cfg(), no_sleep).run()
+    assert res.merged == [1]
+    assert res.main_green and res.stopped
+    assert "402" in res.note
+
+
+def test_error_while_healing_main_reports_it_red(no_sleep):
+    forge = FakeForge([make_pr(1)])
+    forge.set_ci("merge1", "failing")
+    [res] = butler(forge, BrokeFixer(), cfg(), no_sleep).run()
+    assert res.merged == [1]
+    assert not res.main_green and res.stopped

@@ -102,6 +102,8 @@ def summary_payload(results: Sequence[RepoResult], dry_run: bool, link: str | No
             parts.append(f"nothing to merge ({r.skipped} skipped)" if r.skipped else "no open PRs to merge")
         if not r.main_green:
             parts.append(f"**main not green**: {r.note[:MAX_NOTE] or 'see the run log'}")
+        elif r.stopped:
+            parts.append(f"**stopped early** (main is green): {r.note[:MAX_NOTE]}")
         lines.append(f"**{_repo_link(r.repo)}** · " + " · ".join(parts))
     footer = f"{merged} merged · {fixes} fix PRs"
     total_in = sum(r.usage.input_tokens for r in results)
@@ -113,7 +115,7 @@ def summary_payload(results: Sequence[RepoResult], dry_run: bool, link: str | No
     if link:
         footer += f" · [View run]({link})"
     title = f"{'Dry run' if dry_run else 'Run'}: main is green in {green} of {len(results)} repos"
-    color = GREEN if green == len(results) else RED
+    color = GREEN if all(r.main_green and not r.stopped for r in results) else RED
     return {
         "username": USERNAME,
         "allowed_mentions": {"parse": []},

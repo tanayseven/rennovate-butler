@@ -570,7 +570,8 @@ class OpenRouterFixer:
         escalate: bool = False,
     ) -> FixResult:
         """One fix attempt. `escalate` asks for the fallback model. If the main model's
-        requests fail (outage, rate limit, removed model), the attempt is re-run on the fallback."""
+        requests fail (outage, rate limit, removed model), the attempt is re-run on the fallback.
+        Not when OpenRouter is out of credits (402): both models share the same balance."""
         from openai import APIError
 
         model = self.fallback_model if escalate and self.fallback_model else self.model
@@ -578,7 +579,8 @@ class OpenRouterFixer:
         try:
             return self._fix_with(model, usage, repo, base, branch, continue_branch, context, workflows)
         except APIError as e:
-            if not self.fallback_model or model == self.fallback_model:
+            out_of_credits = getattr(e, "status_code", None) == 402
+            if out_of_credits or not self.fallback_model or model == self.fallback_model:
                 raise
             self.log(
                 f"    model {model} failed ({type(e).__name__}: {str(e)[:200]}); retrying with {self.fallback_model}"
