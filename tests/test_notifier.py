@@ -161,3 +161,11 @@ def test_summary_shows_fix_cost_per_repo_and_total():
     desc = n.summary_payload(results, dry_run=False)["embeds"][0]["description"]
     assert "fixing cost $0.36" in desc and "fixing cost $0.07" in desc
     assert "model use: 125,000 tokens (120,000 in, 5,000 out) · $0.43" in desc
+
+
+def test_summary_repo_stopped_early_with_green_main():
+    r = RepoResult("o/a", merged=[2], main_green=True, note="error: out of credits", stopped=True)
+    e = n.summary_payload([r], dry_run=False)["embeds"][0]
+    assert e["color"] == n.RED
+    assert "**stopped early** (main is green): error: out of credits" in e["description"]
+    assert "main not green" not in e["description"]

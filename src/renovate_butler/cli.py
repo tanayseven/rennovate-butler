@@ -48,7 +48,7 @@ def _summary(results: list[RepoResult]) -> int:
     click.echo("\n== summary")
     ok = True
     for r in results:
-        ok &= r.main_green
+        ok &= r.main_green and not r.stopped
         merged = ", ".join(f"#{n}" for n in r.merged) or "none"
         fixes = ", ".join(f"#{n}" for n in r.fix_prs) or "none"
         status = "green" if r.main_green else "NOT green"
